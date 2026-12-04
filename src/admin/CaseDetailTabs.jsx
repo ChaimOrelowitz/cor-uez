@@ -223,6 +223,7 @@ export default function CaseDetailTabs({
   toggleShowMyNjSecrets,
   copyCredential,
   createMyNjCredentials,
+  resetMyNjCredentials,
   addCaseNote,
   startEditingNote,
   cancelEditingNote,
@@ -402,6 +403,7 @@ export default function CaseDetailTabs({
             toggleShowMyNjSecrets={toggleShowMyNjSecrets}
             copyCredential={copyCredential}
             createMyNjCredentials={createMyNjCredentials}
+            resetMyNjCredentials={resetMyNjCredentials}
             saveBrcFound={saveBrcFound}
             saveBrcNotFound={saveBrcNotFound}
             saveProcessStep={saveProcessStep}
@@ -638,7 +640,7 @@ function StepPanel({
   runLdcJotform, runUezEnrollment, runningJob, requestPayment, confirmPayment, sendPaymentRequestedEmail, sendPaymentReceivedEmail,
   runLakewoodGrantPortal, confirmGrantSubmitted, sendGrantSubmittedEmail,
   changePbsAnswerDraft, saveExistingPbsAnswer, saveMyNjCredentials,
-  startMyNjEdit, cancelMyNjEdit, toggleShowMyNjSecrets, copyCredential, createMyNjCredentials,
+  startMyNjEdit, cancelMyNjEdit, toggleShowMyNjSecrets, copyCredential, createMyNjCredentials, resetMyNjCredentials,
   saveBrcFound, saveBrcNotFound, saveProcessStep, resetProcessStep,
   uploadDocumentDirect, directUploadType,
   prevLabel, nextLabel, onPrev, onNext,
@@ -805,6 +807,7 @@ function StepPanel({
             startMyNjEdit={startMyNjEdit}
             cancelMyNjEdit={cancelMyNjEdit}
             createMyNjCredentials={createMyNjCredentials}
+            resetMyNjCredentials={resetMyNjCredentials}
             saveBrcFound={saveBrcFound}
             saveBrcNotFound={saveBrcNotFound}
           />
@@ -1077,7 +1080,7 @@ function StepActions({
   runLdcJotform, runUezEnrollment, runningJob, requestPayment, confirmPayment, sendPaymentRequestedEmail, sendPaymentReceivedEmail,
   runLakewoodGrantPortal, confirmGrantSubmitted, sendGrantSubmittedEmail,
   changePbsAnswerDraft, saveExistingPbsAnswer, saveMyNjCredentials,
-  startMyNjEdit, cancelMyNjEdit, createMyNjCredentials,
+  startMyNjEdit, cancelMyNjEdit, createMyNjCredentials, resetMyNjCredentials,
   saveBrcFound, saveBrcNotFound,
 }) {
   const app = detail.application;
@@ -1153,6 +1156,7 @@ function StepActions({
           {myNjCredentials && !myNjEditMode && <Btn label="Edit MyNJ credentials" onClick={startMyNjEdit} />}
           {myNjEditMode && <Btn label="💾 Save credentials" onClick={saveMyNjCredentials} variant="ok" />}
           {myNjEditMode && <Btn label="Cancel" onClick={cancelMyNjEdit} />}
+          {myNjCredentials && !myNjEditMode && <Btn label="↺ Reset MyNJ credentials" onClick={resetMyNjCredentials} variant="danger" />}
 
           {/* PBS setup — available when not complete */}
           {pbsState !== 'complete' && (

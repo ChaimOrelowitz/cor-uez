@@ -11,7 +11,7 @@ const { safeSendApplicationEmail, ensureTemplateExists } = require('../services/
 const { clearExplicitProcessStep } = require('../services/uezProcessSteps');
 const { clean, formatAddress, checkZone, resolveBrcAddress, identityPatch, logIdentityChanges } = require('../services/businessIdentity');
 const { syncGmail, listCaseMessages, gmailConfigured, getCaseMessage } = require('../services/gmail');
-const { syncLdcApprovals, APPROVED_STATUS: LDC_APPROVED_STATUS, LINKED_STATUS: LDC_LINKED_STATUS } = require('../services/ldcApprovals');
+const { syncLdcApprovals, ldcRecordFor, APPROVED_STATUS: LDC_APPROVED_STATUS, LINKED_STATUS: LDC_LINKED_STATUS } = require('../services/ldcApprovals');
 
 const router = express.Router();
 router.use('/brc', require('./uezBrc'));
@@ -1066,6 +1066,41 @@ router.patch('/admin/applications/:id/credentials/mynj', requireUezAdmin, async 
   }
 });
 
+// Wipes the stored MyNJ / PBS login so it can be generated or entered again.
+// The admin UI asks twice before calling this. It does not touch the PBS
+// account itself or the "PBS account created" flag.
+router.delete('/admin/applications/:id/credentials/mynj', requireUezAdmin, async (req, res) => {
+  try {
+    const { data: application, error: appError } = await supabase.from('uez_applications')
+      .select('id, pbs_status')
+      .eq('id', req.params.id)
+      .single();
+    if (appError || !application) return res.status(404).json({ error: 'Application not found' });
+
+    const { data: deleted, error } = await supabase.from('uez_credentials')
+      .delete()
+      .eq('application_id', application.id)
+      .eq('provider', 'mynj')
+      .select('id');
+    if (error) throw error;
+    if (!deleted?.length) return res.status(404).json({ error: 'There are no MyNJ credentials to reset.' });
+
+    if (application.pbs_status === 'mynj_credentials_created') {
+      const { error: patchError } = await supabase.from('uez_applications')
+        .update({ pbs_status: 'not_started', updated_at: new Date().toISOString() })
+        .eq('id', application.id);
+      if (patchError) throw patchError;
+    }
+    await addStatusEvent(application.id, 'mynj_credentials_reset', 'MyNJ credentials reset',
+      'An admin cleared the stored MyNJ / PBS username, password, and challenge question.', req.user.id, false);
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ exists: false, credentials: null });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
 router.post('/admin/applications/:id/pbs-account-created', requireUezAdmin, async (req, res) => {
   try {
     const { data: application, error: appError } = await supabase.from('uez_applications')
@@ -1537,13 +1572,20 @@ router.get('/admin/applications/:id', requireUezAdmin, async (req, res) => {
     const latestPayment = (paymentsResult.data || [])[(paymentsResult.data || []).length - 1];
     const ldcApproval = (eventsResult.data || []).find((e) => e.status === LDC_APPROVED_STATUS);
     const ldcLink = [...(eventsResult.data || [])].reverse().find((e) => e.status === LDC_LINKED_STATUS);
+    // Live from the LDC's Airtable (as of the last sync): the board meeting
+    // the grant is on, scheduled or past. Falls back to the date frozen on
+    // the approval record.
+    const ldcRecord = await ldcRecordFor(ldcLink?.metadata?.airtableRecordId || ldcApproval?.metadata?.airtableRecordId)
+      .catch((err) => { console.warn('LDC record lookup failed:', err.message); return null; });
 
     res.setHeader('Cache-Control', 'no-store');
     res.json({
       application: {
         ...application,
         ldc_board_approved_at: ldcApproval?.created_at || null,
-        ldc_board_meeting_date: ldcApproval?.metadata?.boardMeetingDate || null,
+        ldc_board_meeting_date: ldcRecord?.boardMeetingDate || ldcApproval?.metadata?.boardMeetingDate || null,
+        ldc_status: ldcRecord?.ldcStatus || null,
+        ldc_linked: Boolean(ldcLink || ldcApproval),
         ldc_application_id: ldcLink?.metadata?.ldcApplicationId || ldcApproval?.metadata?.ldcApplicationId || null,
         document_types: [...docTypes],
         required_document_ready_count: requiredDocumentReadyCount,

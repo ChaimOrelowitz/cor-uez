@@ -32,6 +32,10 @@ const MIN_INTERVAL_MS = 10 * 60 * 1000;
 
 let lastRunAt = 0;
 let running = null;
+// The LDC records from the most recent successful sync, by Airtable record
+// id, so a case page can show its board meeting date and LDC status without
+// another round trip to Airtable.
+let latestRecords = null;
 
 function configured() {
   return Boolean(process.env.AIRTABLE_API_KEY && process.env.AIRTABLE_BASE_ID);
@@ -146,6 +150,7 @@ function approvalMessage(record) {
 async function runSync() {
   const ldcRecords = await ldcTechGrantRecords();
   const byRecordId = Object.fromEntries(ldcRecords.map((r) => [r.recordId, r]));
+  latestRecords = byRecordId;
 
   const [appsResult, ownersResult, eventsResult] = await Promise.all([
     supabase.from('uez_applications').select('id, created_at, status, contact_email, business_name_input, registered_business_name, brc_registered_name'),
@@ -314,8 +319,20 @@ function syncLdcApprovals({ force = false } = {}) {
   return running;
 }
 
+// The linked LDC record as of the last sync. When nothing has synced yet (a
+// fresh server start) this waits briefly for the first sync, then gives up
+// and returns null rather than holding up the case page.
+async function ldcRecordFor(recordId, { waitMs = 4000 } = {}) {
+  if (!recordId || !configured()) return null;
+  if (!latestRecords) {
+    await Promise.race([syncLdcApprovals(), new Promise((resolve) => setTimeout(resolve, waitMs))]);
+  }
+  return latestRecords?.[recordId] || null;
+}
+
 module.exports = {
   syncLdcApprovals,
+  ldcRecordFor,
   APPROVED_STATUS,
   LINKED_STATUS,
   matchApplication,

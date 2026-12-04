@@ -20,6 +20,7 @@ import {
   signOutApplicant,
   updateAdminApplication,
   updateAdminMyNjCredentials,
+  resetAdminMyNjCredentials,
   updateAdminApplicationStatus,
   updateAdminProcessFlags,
   saveAdminPayment,
@@ -881,6 +882,27 @@ export default function AdminPage() {
     if (value === 'no') setPbsLoginDraft({ username: '', password: '' });
   }
 
+  async function resetMyNjCredentials() {
+    const name = detail.application.registered_business_name || detail.application.business_name_input || 'this case';
+    if (!window.confirm(`Reset the MyNJ / PBS login for ${name}?\n\nThis deletes the stored username, password, challenge question and answer.`)) return;
+    if (!window.confirm('Are you sure? This cannot be undone. Copy the current password first if you might still need it.')) return;
+    setBusy(true);
+    setMessage('Resetting MyNJ credentials…');
+    try {
+      await resetAdminMyNjCredentials(detail.application.id);
+      await refreshList(detail.application.id);
+      setMyNjCredentials(null);
+      setMyNjDraft(null);
+      setMyNjEditMode(false);
+      setShowMyNjSecrets(false);
+      setMessage('MyNJ credentials were reset. Generate or enter new ones when ready.');
+    } catch (err) {
+      showError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   function startMyNjEdit() {
     setMyNjDraft(myNjCredentials);
     setMyNjEditMode(true);
@@ -1368,7 +1390,10 @@ export default function AdminPage() {
                 </select>
                 <div className="cockpit-chips-row">
                   {detail.application.ldc_board_approved_at && <span className="cockpit-chip good" title={`Recorded ${new Date(detail.application.ldc_board_approved_at).toLocaleString()} from the LDC's Airtable. Per COR's terms the fee is no longer refundable.`}>
-                    LDC approved{detail.application.ldc_board_meeting_date ? ` ${detail.application.ldc_board_meeting_date}` : ''} · non-refundable
+                    LDC approved{detail.application.ldc_board_meeting_date ? ` ${detail.application.ldc_board_meeting_date}` : ''}
+                  </span>}
+                  {!detail.application.ldc_board_approved_at && detail.application.ldc_board_meeting_date && <span className="cockpit-chip" title={`LDC board meeting, from the LDC's Airtable${detail.application.ldc_status ? ` · LDC status: ${detail.application.ldc_status}` : ''}`}>
+                    LDC meeting {detail.application.ldc_board_meeting_date}
                   </span>}
                   <button
                     className="cockpit-open-pbs-btn"
@@ -1440,6 +1465,7 @@ export default function AdminPage() {
             toggleShowMyNjSecrets={toggleShowMyNjSecrets}
             copyCredential={copyCredential}
             createMyNjCredentials={createMyNjCredentials}
+            resetMyNjCredentials={resetMyNjCredentials}
             addCaseNote={addCaseNote}
             startEditingNote={startEditingNote}
             cancelEditingNote={cancelEditingNote}

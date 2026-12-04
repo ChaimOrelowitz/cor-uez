@@ -235,6 +235,12 @@ export function updateAdminMyNjCredentials(applicationId, payload) {
   });
 }
 
+export function resetAdminMyNjCredentials(applicationId) {
+  return request(`/api/uez/admin/applications/${applicationId}/credentials/mynj`, {
+    method: 'DELETE'
+  });
+}
+
 export function markAdminPbsAccountCreated(applicationId) {
   return request(`/api/uez/admin/applications/${applicationId}/pbs-account-created`, {
     method: 'POST'
