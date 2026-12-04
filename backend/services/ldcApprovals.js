@@ -22,6 +22,7 @@
 // read-only PAT). Nothing here ever writes to Airtable.
 
 const supabase = require('../db/supabase');
+const { ensureTemplateExists, safeSendApplicationEmail } = require('./uezEmail');
 
 const TECH_GRANTS_TABLE = 'tbl7WFxynHgFeUBSN';
 const BOARD_MEETINGS_TABLE = 'tblmU50PMMUa5itke';
@@ -29,6 +30,31 @@ const APPROVED_STATUS = 'ldc_board_approved';
 const LINKED_STATUS = 'ldc_airtable_linked';
 const DETECTED_STATUS = 'grant_submission_detected';
 const MIN_INTERVAL_MS = 10 * 60 * 1000;
+
+// Sent to the client automatically the first time an approval is recorded.
+// Editable (and can be switched off) in Email Settings like any template.
+const APPROVED_EMAIL_KEY = 'ldc_approved';
+const APPROVED_EMAIL_DEFAULTS = {
+  display_name: 'LDC approved (sent automatically)',
+  subject: 'Congratulations — {{business_name}} has been approved by the LDC!',
+  body: `Hi {{first_name}},
+
+Congratulations! The Lakewood LDC has approved the grant application for {{business_name}}.
+
+From here on, the LDC and its representatives will be in touch with you directly. If you have any questions about anything going forward, please reply to the emails they send you.
+
+As we discussed, COR Solutions' role was to get your application to approval. Now that the LDC has approved it, our work is done, and the contractual relationship between COR Solutions and {{business_name}} is hereby completed. As set out in our terms, the service fee is non-refundable from this point.
+
+Thank you for trusting us with your application. It was a pleasure working with you.
+
+Happy spending!
+COR Solutions`,
+  sort_order: 95
+};
+// Only email approvals from a recent board meeting. A case that gets linked
+// to the LDC's records long after its grant was approved still has the
+// approval recorded, but the client isn't emailed weeks late.
+const APPROVED_EMAIL_MAX_AGE_DAYS = 30;
 
 let lastRunAt = 0;
 let running = null;
@@ -147,7 +173,27 @@ function approvalMessage(record) {
   return `The Lakewood LDC board approved this grant${meeting}${ref}. Per COR's terms, the service fee is no longer refundable from this point.`;
 }
 
+async function sendApprovedEmail(applicationId, record) {
+  if (record.boardMeetingDate) {
+    const ageDays = (Date.now() - new Date(`${record.boardMeetingDate}T00:00:00Z`).getTime()) / 86400000;
+    if (ageDays > APPROVED_EMAIL_MAX_AGE_DAYS) {
+      console.log(`[ldc-approvals] ${applicationId}: approved at the ${record.boardMeetingDate} meeting - too long ago, approval email not sent`);
+      return;
+    }
+  }
+  const { data: application, error } = await supabase.from('uez_applications').select('*').eq('id', applicationId).single();
+  if (error || !application) {
+    console.error(`[ldc-approvals] ${applicationId}: could not load the case for the approval email`);
+    return;
+  }
+  const result = await safeSendApplicationEmail(application, APPROVED_EMAIL_KEY, { dedupeKey: `${APPROVED_EMAIL_KEY}:${applicationId}` });
+  if (!result.sent && !result.skipped) console.error(`[ldc-approvals] ${applicationId}: approval email failed - ${result.error}`);
+}
+
 async function runSync() {
+  // Makes sure the approval email exists in Email Settings before the first
+  // approval needs it, so it can be reviewed or switched off ahead of time.
+  await ensureTemplateExists(APPROVED_EMAIL_KEY, APPROVED_EMAIL_DEFAULTS);
   const ldcRecords = await ldcTechGrantRecords();
   const byRecordId = Object.fromEntries(ldcRecords.map((r) => [r.recordId, r]));
   latestRecords = byRecordId;
@@ -295,6 +341,7 @@ async function runSync() {
     });
     if (error) throw error;
     recorded += 1;
+    await sendApprovedEmail(application.id, record);
   }
   return { ldcRecords: ldcRecords.length, linked, recorded };
 }
@@ -338,6 +385,8 @@ function cachedLdcRecord(recordId) {
 
 module.exports = {
   syncLdcApprovals,
+  APPROVED_EMAIL_KEY,
+  APPROVED_EMAIL_DEFAULTS,
   ldcRecordFor,
   cachedLdcRecord,
   APPROVED_STATUS,

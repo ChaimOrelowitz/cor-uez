@@ -13,6 +13,7 @@ const TEMPLATE_LABELS = {
   uez_application_submitted:  'UEZ application submitted',
   payment_received:           'Payment received',
   grant_submitted:            'Grant submitted',
+  ldc_approved:               'LDC approved',
 };
 
 // The "show me the actual email before it goes out" flow: preview loads,

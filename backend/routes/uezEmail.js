@@ -11,11 +11,13 @@ const {
   deliverEmail
 } = require('../services/uezEmail');
 const { gmailConfigured, syncGmail, recordSentMessage, getCaseMessage } = require('../services/gmail');
+const { APPROVED_EMAIL_KEY, APPROVED_EMAIL_DEFAULTS } = require('../services/ldcApprovals');
 
 // Default content for templates that are wired in code but not yet in the DB.
 // ensureTemplateExists inserts only when the row is missing — after first use
 // the row is editable via Email Settings like any other template.
 const TEMPLATE_DEFAULTS = {
+  [APPROVED_EMAIL_KEY]: APPROVED_EMAIL_DEFAULTS,
   submission_received: {
     display_name: 'Application received',
     subject: 'We received your UEZ application',
