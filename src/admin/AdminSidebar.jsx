@@ -194,6 +194,11 @@ export default function AdminSidebar({ applications, selectedId, search, onSearc
                       <div className="sidebar-row-meta-left">
                         <span className={`sidebar-badge status-${coarseGroup}`}>{ROW_STATUS_LABELS[coarseGroup]}</span>
                         <span className={`sidebar-badge next-step ${nextStep === 'Complete' ? 'next-step-complete' : ''}`}>{nextStep}</span>
+                        {nextStep === 'Awaiting LDC' && app.ldc_board_meeting_date && !app.ldc_board_approved_at && (
+                          <span className="sidebar-badge ldc-meeting" title={`LDC board meeting ${app.ldc_board_meeting_date}`}>
+                            {new Date(`${app.ldc_board_meeting_date}T00:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
+                          </span>
+                        )}
                       </div>
                       <div className="sidebar-row-meta-right">
                         {tone && <span className={`sidebar-badge aging ${tone}`} title={`No activity in ${days} days`}>{days}d</span>}

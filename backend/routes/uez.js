@@ -11,7 +11,7 @@ const { safeSendApplicationEmail, ensureTemplateExists } = require('../services/
 const { clearExplicitProcessStep } = require('../services/uezProcessSteps');
 const { clean, formatAddress, checkZone, resolveBrcAddress, identityPatch, logIdentityChanges } = require('../services/businessIdentity');
 const { syncGmail, listCaseMessages, gmailConfigured, getCaseMessage } = require('../services/gmail');
-const { syncLdcApprovals, ldcRecordFor, APPROVED_STATUS: LDC_APPROVED_STATUS, LINKED_STATUS: LDC_LINKED_STATUS } = require('../services/ldcApprovals');
+const { syncLdcApprovals, ldcRecordFor, cachedLdcRecord, APPROVED_STATUS: LDC_APPROVED_STATUS, LINKED_STATUS: LDC_LINKED_STATUS } = require('../services/ldcApprovals');
 
 const router = express.Router();
 router.use('/brc', require('./uezBrc'));
@@ -1447,12 +1447,21 @@ router.get('/admin/applications', requireUezAdmin, async (_req, res) => {
       supabase.from('uez_documents').select('application_id, document_type, created_at').in('application_id', ids),
       supabase.from('uez_payments').select('application_id, status, amount, payment_date, created_at').in('application_id', ids).order('created_at'),
       supabase.from('uez_process_steps').select('*').in('application_id', ids),
-      supabase.from('uez_status_events').select('application_id, created_at').eq('status', LDC_APPROVED_STATUS).in('application_id', ids)
+      supabase.from('uez_status_events').select('application_id, status, metadata, created_at')
+        .in('status', [LDC_APPROVED_STATUS, LDC_LINKED_STATUS]).in('application_id', ids).order('created_at')
     ]);
     if (ownersResult.error) throw ownersResult.error;
     if (ldcApprovalsResult.error) throw ldcApprovalsResult.error;
     const ldcApprovedAt = {};
-    for (const row of ldcApprovalsResult.data || []) ldcApprovedAt[row.application_id] = row.created_at;
+    const ldcMeetingDate = {};
+    for (const row of ldcApprovalsResult.data || []) {
+      if (row.status === LDC_APPROVED_STATUS) ldcApprovedAt[row.application_id] = row.created_at;
+      // Board meeting date, live from the last Airtable sync, falling back to
+      // the date frozen on the approval record.
+      const meeting = cachedLdcRecord(row.metadata?.airtableRecordId)?.boardMeetingDate
+        || (row.status === LDC_APPROVED_STATUS ? row.metadata?.boardMeetingDate : null);
+      if (meeting) ldcMeetingDate[row.application_id] = meeting;
+    }
     if (docsResult.error) throw docsResult.error;
     if (paymentsResult.error) throw paymentsResult.error;
     if (processStepsResult.error) throw processStepsResult.error;
@@ -1492,6 +1501,7 @@ router.get('/admin/applications', requireUezAdmin, async (_req, res) => {
         owner_count: ownerCounts[row.id] || 0,
         owners_search: ownerNames[row.id] || [],
         ldc_board_approved_at: ldcApprovedAt[row.id] || null,
+        ldc_board_meeting_date: ldcMeetingDate[row.id] || null,
         document_count: docCounts[row.id] || 0,
         document_types: [...types],
         required_document_ready_count: readyCount,

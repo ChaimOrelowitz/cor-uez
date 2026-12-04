@@ -496,6 +496,7 @@
    section is scrolled past or if sections get reordered/filtered later. */
 .admin-shell .sidebar-badge.next-step { background: var(--admin-accent-soft); color: var(--admin-accent); }
 .admin-shell .sidebar-badge.next-step.next-step-complete { background: var(--admin-good-bg); color: var(--admin-good-text); }
+.admin-shell .sidebar-badge.ldc-meeting { background: var(--admin-surface-sunken); color: var(--admin-text); border: 1px solid var(--admin-border-strong); }
 /* Aging badges — only on in_progress rows */
 .admin-shell .sidebar-badge.aging { font-variant-numeric: tabular-nums; }
 .admin-shell .sidebar-badge.age-warn   { background: var(--admin-warn-bg); color: var(--admin-warn-text); }

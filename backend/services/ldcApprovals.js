@@ -330,9 +330,16 @@ async function ldcRecordFor(recordId, { waitMs = 4000 } = {}) {
   return latestRecords?.[recordId] || null;
 }
 
+// Same, but never waits - for the case list, which shouldn't stall on
+// Airtable. Returns null until the first sync has finished.
+function cachedLdcRecord(recordId) {
+  return (recordId && latestRecords?.[recordId]) || null;
+}
+
 module.exports = {
   syncLdcApprovals,
   ldcRecordFor,
+  cachedLdcRecord,
   APPROVED_STATUS,
   LINKED_STATUS,
   matchApplication,
