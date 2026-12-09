@@ -1,5 +1,5 @@
 import React from 'react';
-import { applicationMatchesSearch, displayBusinessName, SECTION_ORDER, sidebarSection, sidebarBlock, toGroup, ROW_STATUS_LABELS, isIncompleteSignup } from './caseLogic';
+import { applicationMatchesSearch, displayBusinessName, nextStepStatus, SECTION_ORDER, sidebarSection, sidebarBlock, toGroup, ROW_STATUS_LABELS, isIncompleteSignup } from './caseLogic';
 
 // The section/group/turn helpers moved to caseLogic (backend/shared/caseLogic.mjs)
 // so the /api/v1 dashboard counts with the same code. Re-exported for old imports.
