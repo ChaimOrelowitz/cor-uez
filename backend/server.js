@@ -8,6 +8,7 @@ const uezDavRoutes = require('./routes/uezDav');
 const davBridgeRoutes = require('./routes/davBridge');
 const uezJotformRoutes = require('./routes/uezJotform');
 const uezJotformTestRoutes = require('./routes/uezJotformTest');
+const apiV1Routes = require('./routes/apiV1');
 const { syncLdcApprovals } = require('./services/ldcApprovals');
 const { syncGmail } = require('./services/gmail');
 
@@ -60,6 +61,8 @@ app.get('/health', (_req, res) => res.json({
   service: 'cor-uez-api',
   build: 'chrome-extension-v2'
 }));
+// Key-based API for Muse (UEZ_API_KEY): read cases, upload documents.
+app.use('/api/v1', apiV1Routes);
 app.use('/api/uez/analytics', uezAnalyticsRoutes);
 app.use('/api/uez', uezAccountsRoutes);
 app.use('/api/uez', uezJotformTestRoutes);

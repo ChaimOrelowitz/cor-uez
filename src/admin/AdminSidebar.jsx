@@ -1,67 +1,13 @@
 import React from 'react';
-import { applicationMatchesSearch, displayBusinessName, nextStepStatus, sidebarTurn } from './caseLogic';
+import { applicationMatchesSearch, displayBusinessName, SECTION_ORDER, sidebarSection, sidebarBlock, toGroup, ROW_STATUS_LABELS, isIncompleteSignup } from './caseLogic';
 
-// The waterfall labels nextStepStatus() returns, in pipeline order, plus two
-// buckets pulled out separately and overriding the waterfall entirely:
-// Call State sits at the very top (an admin flagged this case as needing a
-// phone call to the state, regardless of where it sits in the pipeline), and
-// Cancelled sits at the bottom - a cancelled application doesn't meaningfully
-// "need" its next pipeline step anymore.
-const SECTION_ORDER = [
-  'Call State',
-  'Not started', 'Needs BRC', 'Needs PBS', 'Needs TC', 'Needs UEZ',
-  'Needs LDC application', 'Needs payment', 'Needs grant submission',
-  'Awaiting LDC', 'Complete', 'Cancelled',
-];
-
-function sectionKey(app) {
-  if (app.status === 'call_state') return 'Call State';
-  if (app.status === 'cancelled') return 'Cancelled';
-  return nextStepStatus(app);
-}
+// The section/group/turn helpers moved to caseLogic (backend/shared/caseLogic.mjs)
+// so the /api/v1 dashboard counts with the same code. Re-exported for old imports.
+export { toGroup, GROUP_ORDER, ROW_STATUS_LABELS, groupCounts, isIncompleteSignup } from './caseLogic';
 
 // CSS-safe class suffix for a section label, e.g. "Needs LDC application" -> "needs-ldc-application"
 function slug(label) {
   return label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
-}
-
-// Maps any DB status value → one of 6 canonical groups
-export function toGroup(app) {
-  const s = app.status;
-  if (s === 'applied' || s === 'grant_submitted' || s === 'submitted') return 'submitted';
-  if (s === 'ready_for_submission') return 'ready';
-  if (s === 'cancelled') return 'cancelled';
-  if (s === 'call_state') return 'call_state';
-  if (!s || s === 'not_started') return 'not_started';
-  return 'in_progress';
-}
-
-export const GROUP_ORDER = ['not_started', 'in_progress', 'ready', 'submitted', 'call_state', 'cancelled'];
-// Compact form of the same statuses - shown as the small per-row status
-// badge (the sidebar's own section headers are the granular next-step
-// labels now, see SECTION_ORDER above).
-export const ROW_STATUS_LABELS = {
-  not_started: 'New',
-  in_progress: 'In Progress',
-  ready:       'Ready',
-  submitted:   'Submitted',
-  call_state:  'Call State',
-  cancelled:   'Cancelled',
-};
-
-// Same 5-group breakdown the sidebar sections use, for the topbar counter
-// cluster - so the counts stay visible even while the sidebar is collapsed.
-export function groupCounts(applications) {
-  const counts = { not_started: 0, in_progress: 0, ready: 0, submitted: 0, cancelled: 0 };
-  (applications || []).filter((app) => !isIncompleteSignup(app)).forEach((app) => { counts[toGroup(app)] += 1; });
-  return counts;
-}
-
-// The applicant started the online signup but never pressed Submit (which
-// now requires the BRC). These are kept out of the work queue and parked in
-// a collapsed "Not completed" section at the bottom of the sidebar.
-export function isIncompleteSignup(app) {
-  return !app.submitted_at && app.status !== 'cancelled';
 }
 
 // Days since a date string — returns null if date is missing/invalid
@@ -104,12 +50,8 @@ export default function AdminSidebar({ applications, selectedId, search, onSearc
   ].map((block) => ({ ...block, groups: {}, total: 0 }));
   const byTurn = Object.fromEntries(blocks.map((b) => [b.turn, b]));
   matched.forEach((app) => {
-    const section = sectionKey(app);
-    const turn = section === 'Call State' ? 'call_state'
-      : section === 'Cancelled' ? 'cancelled'
-      : section === 'Complete' ? 'done'
-      : sidebarTurn(app) === 'waiting' ? 'waiting' : 'mine';
-    const block = byTurn[turn];
+    const section = sidebarSection(app);
+    const block = byTurn[sidebarBlock(app)];
     (block.groups[section] ||= []).push(app);
     block.total += 1;
   });

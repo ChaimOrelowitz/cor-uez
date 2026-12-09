@@ -621,37 +621,48 @@ router.post('/applications/:id/documents', upload.single('file'), async (req, re
     if (documentType === 'tax_clearance' && req.user.role !== 'admin') {
       return res.status(403).json({ error: 'Only a UEZ admin can add the tax-clearance letter.' });
     }
-    const storagePath = `${application.applicant_user_id}/${application.id}/${Date.now()}-${crypto.randomUUID()}-${safeFilename(req.file.originalname)}`;
-
-    const { error: storageError } = await supabase.storage.from(DOCUMENT_BUCKET).upload(storagePath, req.file.buffer, {
-      contentType: req.file.mimetype,
-      upsert: false
-    });
-    if (storageError) throw storageError;
-
-    const { data, error } = await supabase.from('uez_documents').insert({
-      application_id: application.id,
-      document_type: documentType,
-      storage_path: storagePath,
-      filename: req.file.originalname,
+    const data = await saveUploadedDocument(application, req.file, documentType, {
       source: req.user.role === 'admin' ? 'admin_upload' : 'applicant_upload',
-      status: 'received',
-      metadata: {
-        mimeType: req.file.mimetype,
-        size: req.file.size
-      },
-      created_by: req.user.id
-    }).select('id, document_type, filename, source, status, metadata, created_at').single();
-
-    if (error) throw error;
-
-    await applyDocumentSideEffects(application, documentType, req.user.id);
-
+      userId: req.user.id
+    });
     res.status(201).json(data);
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
 });
+
+// Store an uploaded file, record it on the application and run the same side
+// effects as any other upload of that type (review reset, BRC status, activity
+// entry). Never replaces: a new upload is added and the latest one wins.
+// Shared with the /api/v1 key-based API (routes/apiV1.js).
+async function saveUploadedDocument(application, file, documentType, { source, userId = null, metadata = {} }) {
+  const storagePath = `${application.applicant_user_id}/${application.id}/${Date.now()}-${crypto.randomUUID()}-${safeFilename(file.originalname)}`;
+
+  const { error: storageError } = await supabase.storage.from(DOCUMENT_BUCKET).upload(storagePath, file.buffer, {
+    contentType: file.mimetype,
+    upsert: false
+  });
+  if (storageError) throw storageError;
+
+  const { data, error } = await supabase.from('uez_documents').insert({
+    application_id: application.id,
+    document_type: documentType,
+    storage_path: storagePath,
+    filename: file.originalname,
+    source,
+    status: 'received',
+    metadata: {
+      ...metadata,
+      mimeType: file.mimetype,
+      size: file.size
+    },
+    created_by: userId
+  }).select('id, document_type, filename, source, status, metadata, created_at').single();
+  if (error) throw error;
+
+  await applyDocumentSideEffects(application, documentType, userId);
+  return data;
+}
 
 router.post('/admin/applications/:id/tax-clearance-issue', requireUezAdmin, upload.single('file'), async (req, res) => {
   try {
@@ -1434,190 +1445,206 @@ router.get('/admin/applications', requireUezAdmin, async (_req, res) => {
     // awaited - new approvals show up on the next load).
     syncLdcApprovals();
     syncGmail();
-    const { data, error } = await supabase.from('uez_applications')
-      .select('*')
-      .order('created_at', { ascending: false });
-    if (error) throw error;
-
-    const ids = (data || []).map((row) => row.id);
-    if (!ids.length) return res.json([]);
-
-    const [ownersResult, docsResult, paymentsResult, processStepsResult, ldcApprovalsResult] = await Promise.all([
-      supabase.from('uez_owners').select('application_id, first_name, last_name, phone').in('application_id', ids),
-      supabase.from('uez_documents').select('application_id, document_type, created_at').in('application_id', ids),
-      supabase.from('uez_payments').select('application_id, status, amount, payment_date, created_at').in('application_id', ids).order('created_at'),
-      supabase.from('uez_process_steps').select('*').in('application_id', ids),
-      supabase.from('uez_status_events').select('application_id, status, metadata, created_at')
-        .in('status', [LDC_APPROVED_STATUS, LDC_LINKED_STATUS]).in('application_id', ids).order('created_at')
-    ]);
-    if (ownersResult.error) throw ownersResult.error;
-    if (ldcApprovalsResult.error) throw ldcApprovalsResult.error;
-    const ldcApprovedAt = {};
-    const ldcMeetingDate = {};
-    for (const row of ldcApprovalsResult.data || []) {
-      if (row.status === LDC_APPROVED_STATUS) ldcApprovedAt[row.application_id] = row.created_at;
-      // Board meeting date, live from the last Airtable sync, falling back to
-      // the date frozen on the approval record.
-      const meeting = cachedLdcRecord(row.metadata?.airtableRecordId)?.boardMeetingDate
-        || (row.status === LDC_APPROVED_STATUS ? row.metadata?.boardMeetingDate : null);
-      if (meeting) ldcMeetingDate[row.application_id] = meeting;
-    }
-    if (docsResult.error) throw docsResult.error;
-    if (paymentsResult.error) throw paymentsResult.error;
-    if (processStepsResult.error) throw processStepsResult.error;
-
-    const ownerCounts = {};
-    const ownerNames = {};
-    const docCounts = {};
-    const docTypes = {};
-    const latestPayments = {};
-    const processStepsByApp = {};
-    for (const row of processStepsResult.data || []) {
-      if (!processStepsByApp[row.application_id]) processStepsByApp[row.application_id] = [];
-      processStepsByApp[row.application_id].push(row);
-    }
-    for (const row of ownersResult.data || []) {
-      ownerCounts[row.application_id] = (ownerCounts[row.application_id] || 0) + 1;
-      if (!ownerNames[row.application_id]) ownerNames[row.application_id] = [];
-      ownerNames[row.application_id].push({ first_name: row.first_name, last_name: row.last_name, phone: row.phone });
-    }
-    for (const row of docsResult.data || []) {
-      docCounts[row.application_id] = (docCounts[row.application_id] || 0) + 1;
-      if (!docTypes[row.application_id]) docTypes[row.application_id] = new Set();
-      docTypes[row.application_id].add(row.document_type);
-    }
-    for (const row of paymentsResult.data || []) latestPayments[row.application_id] = row;
-
-    res.json((data || []).map((row) => {
-      const types = docTypes[row.id] || new Set();
-      const formationReady = row.is_sole_proprietorship || (types.has('formation') && row.formation_review_status === 'approved');
-      const readyCount = (formationReady ? 1 : 0)
-        + (types.has('brc') ? 1 : 0)
-        + (types.has('uez_approval_email') && row.uez_approval_review_status === 'approved' ? 1 : 0)
-        + (types.has('tax_clearance') ? 1 : 0)
-        + (types.has('ldc_application') ? 1 : 0);
-      return {
-        ...row,
-        owner_count: ownerCounts[row.id] || 0,
-        owners_search: ownerNames[row.id] || [],
-        ldc_board_approved_at: ldcApprovedAt[row.id] || null,
-        ldc_board_meeting_date: ldcMeetingDate[row.id] || null,
-        document_count: docCounts[row.id] || 0,
-        document_types: [...types],
-        required_document_ready_count: readyCount,
-        process_steps: processStepsByApp[row.id] || [],
-        payment_status: latestPayments[row.id]?.status || null,
-        payment_amount: latestPayments[row.id]?.amount || null
-      };
-    }));
+    res.json(await loadAdminApplicationRows());
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
+
+// Every application with the per-row fields the admin sidebar computes from
+// (document types, payment status, process steps, LDC dates). Shared by the
+// admin list above and the /api/v1 key-based API (routes/apiV1.js).
+async function loadAdminApplicationRows() {
+  const { data, error } = await supabase.from('uez_applications')
+    .select('*')
+    .order('created_at', { ascending: false });
+  if (error) throw error;
+
+  const ids = (data || []).map((row) => row.id);
+  if (!ids.length) return [];
+
+  const [ownersResult, docsResult, paymentsResult, processStepsResult, ldcApprovalsResult] = await Promise.all([
+    supabase.from('uez_owners').select('application_id, first_name, last_name, phone').in('application_id', ids),
+    supabase.from('uez_documents').select('application_id, document_type, created_at').in('application_id', ids),
+    supabase.from('uez_payments').select('application_id, status, amount, payment_date, created_at').in('application_id', ids).order('created_at'),
+    supabase.from('uez_process_steps').select('*').in('application_id', ids),
+    supabase.from('uez_status_events').select('application_id, status, metadata, created_at')
+      .in('status', [LDC_APPROVED_STATUS, LDC_LINKED_STATUS]).in('application_id', ids).order('created_at')
+  ]);
+  if (ownersResult.error) throw ownersResult.error;
+  if (ldcApprovalsResult.error) throw ldcApprovalsResult.error;
+  const ldcApprovedAt = {};
+  const ldcMeetingDate = {};
+  for (const row of ldcApprovalsResult.data || []) {
+    if (row.status === LDC_APPROVED_STATUS) ldcApprovedAt[row.application_id] = row.created_at;
+    // Board meeting date, live from the last Airtable sync, falling back to
+    // the date frozen on the approval record.
+    const meeting = cachedLdcRecord(row.metadata?.airtableRecordId)?.boardMeetingDate
+      || (row.status === LDC_APPROVED_STATUS ? row.metadata?.boardMeetingDate : null);
+    if (meeting) ldcMeetingDate[row.application_id] = meeting;
+  }
+  if (docsResult.error) throw docsResult.error;
+  if (paymentsResult.error) throw paymentsResult.error;
+  if (processStepsResult.error) throw processStepsResult.error;
+
+  const ownerCounts = {};
+  const ownerNames = {};
+  const docCounts = {};
+  const docTypes = {};
+  const latestPayments = {};
+  const processStepsByApp = {};
+  for (const row of processStepsResult.data || []) {
+    if (!processStepsByApp[row.application_id]) processStepsByApp[row.application_id] = [];
+    processStepsByApp[row.application_id].push(row);
+  }
+  for (const row of ownersResult.data || []) {
+    ownerCounts[row.application_id] = (ownerCounts[row.application_id] || 0) + 1;
+    if (!ownerNames[row.application_id]) ownerNames[row.application_id] = [];
+    ownerNames[row.application_id].push({ first_name: row.first_name, last_name: row.last_name, phone: row.phone });
+  }
+  for (const row of docsResult.data || []) {
+    docCounts[row.application_id] = (docCounts[row.application_id] || 0) + 1;
+    if (!docTypes[row.application_id]) docTypes[row.application_id] = new Set();
+    docTypes[row.application_id].add(row.document_type);
+  }
+  for (const row of paymentsResult.data || []) latestPayments[row.application_id] = row;
+
+  return (data || []).map((row) => {
+    const types = docTypes[row.id] || new Set();
+    const formationReady = row.is_sole_proprietorship || (types.has('formation') && row.formation_review_status === 'approved');
+    const readyCount = (formationReady ? 1 : 0)
+      + (types.has('brc') ? 1 : 0)
+      + (types.has('uez_approval_email') && row.uez_approval_review_status === 'approved' ? 1 : 0)
+      + (types.has('tax_clearance') ? 1 : 0)
+      + (types.has('ldc_application') ? 1 : 0);
+    return {
+      ...row,
+      owner_count: ownerCounts[row.id] || 0,
+      owners_search: ownerNames[row.id] || [],
+      ldc_board_approved_at: ldcApprovedAt[row.id] || null,
+      ldc_board_meeting_date: ldcMeetingDate[row.id] || null,
+      document_count: docCounts[row.id] || 0,
+      document_types: [...types],
+      required_document_ready_count: readyCount,
+      process_steps: processStepsByApp[row.id] || [],
+      payment_status: latestPayments[row.id]?.status || null,
+      payment_amount: latestPayments[row.id]?.amount || null
+    };
+  });
+}
 
 router.get('/admin/applications/:id', requireUezAdmin, async (req, res) => {
   try {
-    const { data: application, error: appError } = await supabase.from('uez_applications')
-      .select('*')
-      .eq('id', req.params.id)
-      .single();
-    if (appError || !application) return res.status(404).json({ error: 'Application not found' });
-
-    const [ownersResult, docsResult, eventsResult, paymentsResult, caseNotesResult, processStepsResult] = await Promise.all([
-      supabase.from('uez_owners').select('*').eq('application_id', application.id).order('owner_order'),
-      supabase.from('uez_documents').select('id, document_type, filename, source, status, metadata, created_at').eq('application_id', application.id).order('created_at'),
-      supabase.from('uez_status_events').select('*').eq('application_id', application.id).order('created_at'),
-      supabase.from('uez_payments').select('id, amount, payment_date, payment_method, reference, notes, status, refund_amount, refunded_at, created_at').eq('application_id', application.id).order('created_at'),
-      supabase.from('uez_case_notes').select('*').eq('application_id', application.id).order('created_at', { ascending: false }),
-      supabase.from('uez_process_steps').select('*').eq('application_id', application.id)
-    ]);
-
-    if (ownersResult.error) throw ownersResult.error;
-    if (docsResult.error) throw docsResult.error;
-    if (eventsResult.error) throw eventsResult.error;
-    if (paymentsResult.error) throw paymentsResult.error;
-    if (caseNotesResult.error) throw caseNotesResult.error;
-    if (processStepsResult.error) throw processStepsResult.error;
-
-    const owners = (ownersResult.data || []).map((owner) => ({
-      id: owner.id,
-      ownerOrder: owner.owner_order,
-      title: owner.honorific_title,
-      firstName: owner.first_name,
-      lastName: owner.last_name,
-      email: owner.email,
-      phone: owner.phone,
-      ownershipPercent: owner.ownership_percent,
-      positionTitle: owner.position_title || ((ownersResult.data || []).length === 1 ? 'Owner' : 'Partner'),
-      addressLine1: owner.address_line1,
-      addressLine2: owner.address_line2,
-      city: owner.city,
-      state: owner.state,
-      zip: owner.zip,
-      dob: decryptText(owner.dob_enc),
-      ssn: decryptText(owner.ssn_enc)
-    }));
-
-    // adminStageLabel/adminQueueInfo/attentionItems (src/admin/caseLogic.js) all
-    // read application.document_types, .required_document_ready_count, and
-    // .payment_status - the list endpoint above computes these per row, but this
-    // single-application `application` is just the raw uez_applications row, so
-    // those fields were silently missing here. That's not cosmetic: with
-    // document_types undefined, every types.has(...) check in those functions is
-    // always false, so the Recommended-action banner and "Needs attention" strip
-    // on the case page itself (not the sidebar) treated every document as
-    // missing regardless of what's actually on file - e.g. recommending "Fetch
-    // BRC" after the BRC was already found and on the BRC card, or never
-    // surfacing "Confirm payment"/"Waiting for payment" at all. Compute the same
-    // fields the same way the list endpoint does so the case page agrees with
-    // what it's actually showing.
-    const docTypes = new Set((docsResult.data || []).map((doc) => doc.document_type));
-    const formationReady = application.is_sole_proprietorship
-      || (docTypes.has('formation') && application.formation_review_status === 'approved');
-    const requiredDocumentReadyCount = (formationReady ? 1 : 0)
-      + (docTypes.has('brc') ? 1 : 0)
-      + (docTypes.has('uez_approval_email') && application.uez_approval_review_status === 'approved' ? 1 : 0)
-      + (docTypes.has('tax_clearance') ? 1 : 0)
-      + (docTypes.has('ldc_application') ? 1 : 0);
-    const latestPayment = (paymentsResult.data || [])[(paymentsResult.data || []).length - 1];
-    const ldcApproval = (eventsResult.data || []).find((e) => e.status === LDC_APPROVED_STATUS);
-    const ldcLink = [...(eventsResult.data || [])].reverse().find((e) => e.status === LDC_LINKED_STATUS);
-    // Live from the LDC's Airtable (as of the last sync): the board meeting
-    // the grant is on, scheduled or past. Falls back to the date frozen on
-    // the approval record.
-    const ldcRecord = await ldcRecordFor(ldcLink?.metadata?.airtableRecordId || ldcApproval?.metadata?.airtableRecordId)
-      .catch((err) => { console.warn('LDC record lookup failed:', err.message); return null; });
-
+    const detail = await loadAdminApplicationDetail(req.params.id);
+    if (!detail) return res.status(404).json({ error: 'Application not found' });
     res.setHeader('Cache-Control', 'no-store');
-    res.json({
-      application: {
-        ...application,
-        ldc_board_approved_at: ldcApproval?.created_at || null,
-        ldc_board_meeting_date: ldcRecord?.boardMeetingDate || ldcApproval?.metadata?.boardMeetingDate || null,
-        ldc_status: ldcRecord?.ldcStatus || null,
-        ldc_linked: Boolean(ldcLink || ldcApproval),
-        ldc_application_id: ldcLink?.metadata?.ldcApplicationId || ldcApproval?.metadata?.ldcApplicationId || null,
-        document_types: [...docTypes],
-        required_document_ready_count: requiredDocumentReadyCount,
-        payment_status: latestPayment?.status || null,
-        payment_amount: latestPayment?.amount || null
-      },
-      owners,
-      documents: docsResult.data || [],
-      statusEvents: eventsResult.data || [],
-      payments: paymentsResult.data || [],
-      notes: await attachAuthorNames(caseNotesResult.data || []),
-      processSteps: await attachUserNames(processStepsResult.data || [], 'updated_by', 'updated_by_name'),
-      messages: await listCaseMessages(application.id).catch((err) => {
-        console.warn('Case messages failed to load:', err.message);
-        return [];
-      }),
-      gmailConnected: gmailConfigured()
-    });
+    res.json(detail);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
+
+// Everything the admin case page shows for one application, or null if the
+// id is unknown. Owners' DOB and SSN are decrypted only when
+// includeSensitive is true (the admin page); the /api/v1 API passes false.
+async function loadAdminApplicationDetail(applicationId, { includeSensitive = true } = {}) {
+  const { data: application, error: appError } = await supabase.from('uez_applications')
+    .select('*')
+    .eq('id', applicationId)
+    .single();
+  if (appError || !application) return null;
+
+  const [ownersResult, docsResult, eventsResult, paymentsResult, caseNotesResult, processStepsResult] = await Promise.all([
+    supabase.from('uez_owners').select('*').eq('application_id', application.id).order('owner_order'),
+    supabase.from('uez_documents').select('id, document_type, filename, source, status, metadata, created_at').eq('application_id', application.id).order('created_at'),
+    supabase.from('uez_status_events').select('*').eq('application_id', application.id).order('created_at'),
+    supabase.from('uez_payments').select('id, amount, payment_date, payment_method, reference, notes, status, refund_amount, refunded_at, created_at').eq('application_id', application.id).order('created_at'),
+    supabase.from('uez_case_notes').select('*').eq('application_id', application.id).order('created_at', { ascending: false }),
+    supabase.from('uez_process_steps').select('*').eq('application_id', application.id)
+  ]);
+
+  if (ownersResult.error) throw ownersResult.error;
+  if (docsResult.error) throw docsResult.error;
+  if (eventsResult.error) throw eventsResult.error;
+  if (paymentsResult.error) throw paymentsResult.error;
+  if (caseNotesResult.error) throw caseNotesResult.error;
+  if (processStepsResult.error) throw processStepsResult.error;
+
+  const owners = (ownersResult.data || []).map((owner) => ({
+    id: owner.id,
+    ownerOrder: owner.owner_order,
+    title: owner.honorific_title,
+    firstName: owner.first_name,
+    lastName: owner.last_name,
+    email: owner.email,
+    phone: owner.phone,
+    ownershipPercent: owner.ownership_percent,
+    positionTitle: owner.position_title || ((ownersResult.data || []).length === 1 ? 'Owner' : 'Partner'),
+    addressLine1: owner.address_line1,
+    addressLine2: owner.address_line2,
+    city: owner.city,
+    state: owner.state,
+    zip: owner.zip,
+    dob: includeSensitive ? decryptText(owner.dob_enc) : undefined,
+    ssn: includeSensitive ? decryptText(owner.ssn_enc) : undefined
+  }));
+
+  // adminStageLabel/adminQueueInfo/attentionItems (src/admin/caseLogic.js) all
+  // read application.document_types, .required_document_ready_count, and
+  // .payment_status - the list endpoint above computes these per row, but this
+  // single-application `application` is just the raw uez_applications row, so
+  // those fields were silently missing here. That's not cosmetic: with
+  // document_types undefined, every types.has(...) check in those functions is
+  // always false, so the Recommended-action banner and "Needs attention" strip
+  // on the case page itself (not the sidebar) treated every document as
+  // missing regardless of what's actually on file - e.g. recommending "Fetch
+  // BRC" after the BRC was already found and on the BRC card, or never
+  // surfacing "Confirm payment"/"Waiting for payment" at all. Compute the same
+  // fields the same way the list endpoint does so the case page agrees with
+  // what it's actually showing.
+  const docTypes = new Set((docsResult.data || []).map((doc) => doc.document_type));
+  const formationReady = application.is_sole_proprietorship
+    || (docTypes.has('formation') && application.formation_review_status === 'approved');
+  const requiredDocumentReadyCount = (formationReady ? 1 : 0)
+    + (docTypes.has('brc') ? 1 : 0)
+    + (docTypes.has('uez_approval_email') && application.uez_approval_review_status === 'approved' ? 1 : 0)
+    + (docTypes.has('tax_clearance') ? 1 : 0)
+    + (docTypes.has('ldc_application') ? 1 : 0);
+  const latestPayment = (paymentsResult.data || [])[(paymentsResult.data || []).length - 1];
+  const ldcApproval = (eventsResult.data || []).find((e) => e.status === LDC_APPROVED_STATUS);
+  const ldcLink = [...(eventsResult.data || [])].reverse().find((e) => e.status === LDC_LINKED_STATUS);
+  // Live from the LDC's Airtable (as of the last sync): the board meeting
+  // the grant is on, scheduled or past. Falls back to the date frozen on
+  // the approval record.
+  const ldcRecord = await ldcRecordFor(ldcLink?.metadata?.airtableRecordId || ldcApproval?.metadata?.airtableRecordId)
+    .catch((err) => { console.warn('LDC record lookup failed:', err.message); return null; });
+
+  return {
+    application: {
+      ...application,
+      ldc_board_approved_at: ldcApproval?.created_at || null,
+      ldc_board_meeting_date: ldcRecord?.boardMeetingDate || ldcApproval?.metadata?.boardMeetingDate || null,
+      ldc_status: ldcRecord?.ldcStatus || null,
+      ldc_linked: Boolean(ldcLink || ldcApproval),
+      ldc_application_id: ldcLink?.metadata?.ldcApplicationId || ldcApproval?.metadata?.ldcApplicationId || null,
+      document_types: [...docTypes],
+      required_document_ready_count: requiredDocumentReadyCount,
+      payment_status: latestPayment?.status || null,
+      payment_amount: latestPayment?.amount || null
+    },
+    owners,
+    documents: docsResult.data || [],
+    statusEvents: eventsResult.data || [],
+    payments: paymentsResult.data || [],
+    notes: await attachAuthorNames(caseNotesResult.data || []),
+    processSteps: await attachUserNames(processStepsResult.data || [], 'updated_by', 'updated_by_name'),
+    messages: await listCaseMessages(application.id).catch((err) => {
+      console.warn('Case messages failed to load:', err.message);
+      return [];
+    }),
+    gmailConnected: gmailConfigured()
+  };
+}
 
 router.patch('/admin/applications/:id', requireUezAdmin, async (req, res) => {
   try {
@@ -2255,3 +2282,10 @@ router.delete('/admin/applications/:id/process-steps/:stepKey', requireUezAdmin,
 });
 
 module.exports = router;
+// For the /api/v1 key-based API (routes/apiV1.js): same loaders and upload
+// path the admin uses, so Muse sees and does exactly what the admin does.
+module.exports.loadAdminApplicationRows = loadAdminApplicationRows;
+module.exports.loadAdminApplicationDetail = loadAdminApplicationDetail;
+module.exports.saveUploadedDocument = saveUploadedDocument;
+module.exports.DOCUMENT_BUCKET = DOCUMENT_BUCKET;
+module.exports.ALLOWED_MIME_TYPES = ALLOWED_MIME_TYPES;

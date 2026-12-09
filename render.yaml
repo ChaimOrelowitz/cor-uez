@@ -31,3 +31,5 @@ services:
         sync: false
       - key: GMAIL_SENDER
         sync: false
+      - key: UEZ_API_KEY
+        sync: false
