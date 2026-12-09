@@ -1,5 +1,6 @@
-// /api/v1 - key-based access for Muse: read every case and upload documents
-// into a case's slots. No edits, no payments, no status changes, no email.
+// /api/v1 - key-based access for Muse: read every case, upload documents
+// into a case's slots, and change a case's overall status (the admin's status
+// dropdown). No other edits, no payments, no email.
 //
 // Data comes from the same loaders the admin uses (routes/uez.js), and stages,
 // "My move / Waiting" and the dashboard counts from the same shared logic the
@@ -289,6 +290,28 @@ router.post('/businesses/:id/documents', receiveFile, wrap(async (req, res) => {
   });
   const { data: fresh } = await supabase.from('uez_applications').select('*').eq('id', application.id).maybeSingle();
   res.status(201).json(documentOut(doc, fresh || application));
+}));
+
+// Change a case's overall status - the same six choices as the status
+// dropdown on the admin case page, with the same effects: the client's
+// activity shows "Application updated", and no email is sent.
+const STATUSES = ['not_started', 'in_progress', 'ready_for_submission', 'applied', 'call_state', 'cancelled'];
+
+router.post('/businesses/:id/status', wrap(async (req, res) => {
+  if (!UUID_RE.test(req.params.id)) return badId(res);
+  const status = String(req.body?.status || '').trim().toLowerCase();
+  if (!STATUSES.includes(status)) {
+    return apiError(res, 400, 'bad_status', `status must be one of: ${STATUSES.join(', ')}.`);
+  }
+
+  const { data: application, error } = await supabase.from('uez_applications').select('*').eq('id', req.params.id).maybeSingle();
+  if (error) throw error;
+  if (!application) return badId(res);
+
+  await uez.setApplicationStatus(application, status, {});
+  const [logic, rows] = await Promise.all([caseLogicPromise, uez.loadAdminApplicationRows()]);
+  const row = rows.find((r) => r.id === application.id);
+  res.json(summarize(row, logic));
 }));
 
 router.use((_req, res) => apiError(res, 404, 'not_found', 'No such endpoint.'));

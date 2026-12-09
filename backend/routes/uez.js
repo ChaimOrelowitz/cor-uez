@@ -2043,44 +2043,56 @@ router.post('/admin/applications/:id/status', requireUezAdmin, async (req, res) 
       .single();
     if (appError || !application) return res.status(404).json({ error: 'Application not found' });
 
-    const overallStatus = status === 'cancelled'
-      ? 'cancelled'
-      : status === 'call_state'
-        ? 'call_state'
-        : status === 'ready_for_submission'
-          ? 'ready_for_submission'
-          : ['grant_submitted', 'applied', 'submitted'].includes(status)
-            ? 'applied'
-            : status === 'not_started'
-              ? 'not_started'
-              : application.status === 'applied' ? 'applied' : 'in_progress';
-
-    const { data, error } = await supabase.from('uez_applications').update({
-      status: overallStatus,
-      updated_at: new Date().toISOString()
-    }).eq('id', application.id).select('*').single();
-    if (error) throw error;
-    // grant_submission's derived state reads application.status directly
-    // (deriveDefaultProcessStep, caseLogic.js) - only clear when this write
-    // actually changes what that step sees.
-    if (overallStatus === 'applied') await clearExplicitProcessStep(application.id, 'grant_submission');
-
-    await addStatusEvent(
-      application.id,
-      status,
-      req.body?.label || 'Application updated',
-      req.body?.message || 'COR updated your application.',
-      req.user.id,
-      req.body?.visibleToApplicant !== false
-    );
-    // No auto-email — the admin sends the "Grant submitted" confirmation via
-    // the "Send email" button, which opens the composer to preview/edit first.
-
+    const data = await setApplicationStatus(application, status, {
+      label: req.body?.label,
+      message: req.body?.message,
+      visibleToApplicant: req.body?.visibleToApplicant !== false,
+      userId: req.user.id
+    });
     res.json(data);
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
 });
+
+// The admin's overall-status change (the status dropdown on a case). Shared
+// with the /api/v1 key-based API (routes/apiV1.js) so a change from Muse
+// behaves exactly like one made in the admin.
+async function setApplicationStatus(application, status, { label, message, visibleToApplicant = true, userId = null } = {}) {
+  const overallStatus = status === 'cancelled'
+    ? 'cancelled'
+    : status === 'call_state'
+      ? 'call_state'
+      : status === 'ready_for_submission'
+        ? 'ready_for_submission'
+        : ['grant_submitted', 'applied', 'submitted'].includes(status)
+          ? 'applied'
+          : status === 'not_started'
+            ? 'not_started'
+            : application.status === 'applied' ? 'applied' : 'in_progress';
+
+  const { data, error } = await supabase.from('uez_applications').update({
+    status: overallStatus,
+    updated_at: new Date().toISOString()
+  }).eq('id', application.id).select('*').single();
+  if (error) throw error;
+  // grant_submission's derived state reads application.status directly
+  // (deriveDefaultProcessStep, caseLogic) - only clear when this write
+  // actually changes what that step sees.
+  if (overallStatus === 'applied') await clearExplicitProcessStep(application.id, 'grant_submission');
+
+  await addStatusEvent(
+    application.id,
+    status,
+    label || 'Application updated',
+    message || 'COR updated your application.',
+    userId,
+    visibleToApplicant
+  );
+  // No auto-email - the admin sends the "Grant submitted" confirmation via
+  // the "Send email" button, which opens the composer to preview/edit first.
+  return data;
+}
 
 // --- Case notes: a fast, journal-style, admin-only notes area -----------------
 // Deliberately separate from uez_status_events/Activity — notes are things Chaim
@@ -2287,5 +2299,6 @@ module.exports = router;
 module.exports.loadAdminApplicationRows = loadAdminApplicationRows;
 module.exports.loadAdminApplicationDetail = loadAdminApplicationDetail;
 module.exports.saveUploadedDocument = saveUploadedDocument;
+module.exports.setApplicationStatus = setApplicationStatus;
 module.exports.DOCUMENT_BUCKET = DOCUMENT_BUCKET;
 module.exports.ALLOWED_MIME_TYPES = ALLOWED_MIME_TYPES;
