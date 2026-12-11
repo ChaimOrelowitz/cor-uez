@@ -1,6 +1,8 @@
 // /api/v1 - key-based access for Muse: read every case, upload documents
-// into a case's slots, and change a case's overall status (the admin's status
-// dropdown). No other edits, no payments, no email.
+// into a case's slots, change a case's overall status (the admin's status
+// dropdown), and mark a payment received (the admin's "Confirm payment"),
+// which also emails the client the payment-received receipt. No other edits;
+// that receipt is the only email the API sends.
 //
 // Data comes from the same loaders the admin uses (routes/uez.js), and stages,
 // "My move / Waiting" and the dashboard counts from the same shared logic the
@@ -13,6 +15,7 @@ const express = require('express');
 const multer = require('multer');
 const supabase = require('../db/supabase');
 const uez = require('./uez');
+const { safeSendApplicationEmail } = require('../services/uezEmail');
 const { requireApiKey, rateLimit, accessLog, apiError } = require('../middleware/apiKeyAuth');
 
 const caseLogicPromise = import('../shared/caseLogic.mjs');
@@ -312,6 +315,69 @@ router.post('/businesses/:id/status', wrap(async (req, res) => {
   const [logic, rows] = await Promise.all([caseLogicPromise, uez.loadAdminApplicationRows()]);
   const row = rows.find((r) => r.id === application.id);
   res.json(summarize(row, logic));
+}));
+
+// Mark the case's payment as received - same as the admin's "Confirm
+// payment": the latest payment becomes "paid" (or one is created), the
+// payment step is cleared, and the client's activity shows "Client payment
+// recorded". Then the "Payment received" email template goes to the client,
+// unless send_email is false. The email is sent once per payment: calling
+// this again does not email the client a second time.
+//
+// Optional body: amount (defaults to the expected amount, $500), payment_date
+// (YYYY-MM-DD, defaults to today), payment_method, reference, notes,
+// send_email (default true).
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+router.post('/businesses/:id/payment-received', wrap(async (req, res) => {
+  if (!UUID_RE.test(req.params.id)) return badId(res);
+  const body = req.body || {};
+  if (body.amount !== undefined && body.amount !== null) {
+    const amount = Number(body.amount);
+    if (!Number.isFinite(amount) || amount < 0) return apiError(res, 400, 'bad_amount', 'amount must be a number, 0 or more.');
+  }
+  if (body.payment_date && !DATE_RE.test(String(body.payment_date))) {
+    return apiError(res, 400, 'bad_date', 'payment_date must look like YYYY-MM-DD.');
+  }
+  const sendEmail = body.send_email !== false && String(body.send_email).toLowerCase() !== 'false';
+
+  const { data: application, error } = await supabase.from('uez_applications').select('*').eq('id', req.params.id).maybeSingle();
+  if (error) throw error;
+  if (!application) return badId(res);
+
+  const payment = await uez.recordPayment(application, {
+    status: 'paid',
+    amount: body.amount ?? undefined,
+    paymentDate: body.payment_date || undefined,
+    paymentMethod: body.payment_method,
+    reference: body.reference,
+    notes: body.notes,
+  });
+
+  let email = { sent: false, skipped: true, reason: 'send_email_false' };
+  if (sendEmail) {
+    if (!application.contact_email) {
+      email = { sent: false, skipped: true, reason: 'no_contact_email' };
+    } else {
+      const result = await safeSendApplicationEmail(application, 'payment_received', {
+        mode: 'manual',
+        dedupeKey: `payment_received:${payment.id}`,
+      });
+      email = result.sent && !result.skipped
+        ? { sent: true, to: application.contact_email }
+        : result.reason === 'duplicate'
+          ? { sent: false, skipped: true, reason: 'already_sent' }
+          : { sent: false, skipped: !!result.skipped, reason: result.reason || 'send_failed', error: result.error || null };
+    }
+  }
+
+  const [logic, rows] = await Promise.all([caseLogicPromise, uez.loadAdminApplicationRows()]);
+  const row = rows.find((r) => r.id === application.id);
+  res.json({
+    business: summarize(row, logic),
+    payment: pick(payment, ['id', 'amount', 'status', 'payment_date', 'payment_method', 'reference', 'notes', 'created_at']),
+    email,
+  });
 }));
 
 router.use((_req, res) => apiError(res, 404, 'not_found', 'No such endpoint.'));

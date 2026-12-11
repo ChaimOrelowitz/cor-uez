@@ -1400,14 +1400,21 @@ router.put('/admin/applications/:id/payment', requireUezAdmin, async (req, res) 
   try {
     const { data: application, error: appError } = await supabase.from('uez_applications').select('*').eq('id', req.params.id).single();
     if (appError || !application) return res.status(404).json({ error: 'Application not found' });
+    res.json(await recordPayment(application, req.body || {}, req.user.id));
+  } catch (err) { res.status(400).json({ error: err.message }); }
+});
 
-    const amount = Number(req.body?.amount ?? application.payment_expected_amount ?? 500);
-    if (!Number.isFinite(amount) || amount < 0) return res.status(400).json({ error: 'Enter a valid payment amount.' });
-    const status = req.body?.status === 'client_reported' ? 'client_reported' : 'paid';
-    const paymentDate = status === 'paid' ? (req.body?.paymentDate || new Date().toISOString().slice(0, 10)) : null;
-    const method = String(req.body?.paymentMethod || '').trim() || null;
-    const reference = String(req.body?.reference || '').trim() || null;
-    const notes = String(req.body?.notes || '').trim() || null;
+// Records (or updates) the case's latest payment - the admin's "Confirm
+// payment" and the /api/v1 payment-received endpoint both run this. Sends no
+// email; callers decide. Throws on a bad amount.
+async function recordPayment(application, input = {}, userId = null) {
+    const amount = Number(input.amount ?? application.payment_expected_amount ?? 500);
+    if (!Number.isFinite(amount) || amount < 0) throw new Error('Enter a valid payment amount.');
+    const status = input.status === 'client_reported' ? 'client_reported' : 'paid';
+    const paymentDate = status === 'paid' ? (input.paymentDate || new Date().toISOString().slice(0, 10)) : null;
+    const method = String(input.paymentMethod || '').trim() || null;
+    const reference = String(input.reference || '').trim() || null;
+    const notes = String(input.notes || '').trim() || null;
 
     const { data: existing, error: existingError } = await supabase.from('uez_payments')
       .select('*').eq('application_id', application.id).order('created_at', { ascending: false }).limit(1).maybeSingle();
@@ -1416,14 +1423,14 @@ router.put('/admin/applications/:id/payment', requireUezAdmin, async (req, res) 
     let result;
     if (existing) {
       const { data, error } = await supabase.from('uez_payments').update({
-        amount, status, payment_date: paymentDate, payment_method: method, reference, notes, recorded_by: req.user.id
+        amount, status, payment_date: paymentDate, payment_method: method, reference, notes, recorded_by: userId
       }).eq('id', existing.id).select('*').single();
       if (error) throw error;
       result = data;
     } else {
       const { data, error } = await supabase.from('uez_payments').insert({
         application_id: application.id, amount, status, payment_date: paymentDate,
-        payment_method: method, reference, notes, recorded_by: req.user.id
+        payment_method: method, reference, notes, recorded_by: userId
       }).select('*').single();
       if (error) throw error;
       result = data;
@@ -1431,13 +1438,12 @@ router.put('/admin/applications/:id/payment', requireUezAdmin, async (req, res) 
 
     await clearExplicitProcessStep(application.id, 'payment');
     if (status === 'paid') {
-      await addStatusEvent(application.id, 'payment_recorded', 'Client payment recorded', 'COR confirmed that your payment was received.', req.user.id, true);
-      // Email is NOT sent here - like every other email, the frontend opens
-      // the composer so the admin previews it and clicks Send.
+      await addStatusEvent(application.id, 'payment_recorded', 'Client payment recorded', 'COR confirmed that your payment was received.', userId, true);
+      // Email is NOT sent here - in the admin the frontend opens the composer
+      // so the admin previews it and clicks Send.
     }
-    res.json(result);
-  } catch (err) { res.status(400).json({ error: err.message }); }
-});
+    return result;
+}
 
 router.get('/admin/applications', requireUezAdmin, async (_req, res) => {
   try {
@@ -2300,5 +2306,6 @@ module.exports.loadAdminApplicationRows = loadAdminApplicationRows;
 module.exports.loadAdminApplicationDetail = loadAdminApplicationDetail;
 module.exports.saveUploadedDocument = saveUploadedDocument;
 module.exports.setApplicationStatus = setApplicationStatus;
+module.exports.recordPayment = recordPayment;
 module.exports.DOCUMENT_BUCKET = DOCUMENT_BUCKET;
 module.exports.ALLOWED_MIME_TYPES = ALLOWED_MIME_TYPES;
