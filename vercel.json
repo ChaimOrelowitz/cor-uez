@@ -3,6 +3,7 @@
   "rewrites": [
     { "source": "/privacy", "destination": "/privacy.html" },
     { "source": "/terms", "destination": "/terms.html" },
+    { "source": "/pbs-login/:token", "destination": "https://cor-uez-api.onrender.com/pbs-login/:token" },
     {
       "source": "/(.*)",
       "destination": "/index.html"

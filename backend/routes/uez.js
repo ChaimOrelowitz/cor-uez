@@ -2212,6 +2212,39 @@ const PROCESS_STEP_LABELS = {
   uez_enrollment: 'UEZ enrollment', ldc_application: 'LDC application', grant_submission: 'Grant submission', payment: 'Payment'
 };
 
+// Saves one step's status chip and logs it. Shared with the /api/v1 key-based
+// API (routes/apiV1.js) so a change from Muse behaves exactly like the admin's.
+async function setProcessStep(applicationId, stepKey, { state, waitingOn, waitingSince, waitingReason, manualNote }, userId = null) {
+  const isWaiting = state === 'waiting';
+  const row = {
+    application_id: applicationId,
+    step_key: stepKey,
+    state,
+    waiting_on: isWaiting ? (waitingOn || null) : null,
+    waiting_since: isWaiting ? (waitingSince || null) : null,
+    waiting_reason: isWaiting ? (waitingReason || null) : null,
+    manual_note: typeof manualNote === 'string' ? manualNote : null,
+    updated_by: userId,
+    updated_at: new Date().toISOString()
+  };
+
+  const { data, error } = await supabase.from('uez_process_steps')
+    .upsert(row, { onConflict: 'application_id,step_key' })
+    .select('*')
+    .single();
+  if (error) throw error;
+
+  await addStatusEvent(
+    applicationId,
+    'process_step_updated',
+    `${PROCESS_STEP_LABELS[stepKey] || stepKey} marked ${state.replace('_', ' ')}`,
+    manualNote || waitingReason || null,
+    userId,
+    false
+  );
+  return data;
+}
+
 router.put('/admin/applications/:id/process-steps/:stepKey', requireUezAdmin, async (req, res) => {
   try {
     const stepKey = req.params.stepKey;
@@ -2233,34 +2266,7 @@ router.put('/admin/applications/:id/process-steps/:stepKey', requireUezAdmin, as
       .select('id').eq('id', req.params.id).single();
     if (appError || !application) return res.status(404).json({ error: 'Application not found' });
 
-    const isWaiting = state === 'waiting';
-    const row = {
-      application_id: application.id,
-      step_key: stepKey,
-      state,
-      waiting_on: isWaiting ? (body.waitingOn || null) : null,
-      waiting_since: isWaiting ? (body.waitingSince || null) : null,
-      waiting_reason: isWaiting ? (body.waitingReason || null) : null,
-      manual_note: typeof body.manualNote === 'string' ? body.manualNote : null,
-      updated_by: req.user.id,
-      updated_at: new Date().toISOString()
-    };
-
-    const { data, error } = await supabase.from('uez_process_steps')
-      .upsert(row, { onConflict: 'application_id,step_key' })
-      .select('*')
-      .single();
-    if (error) throw error;
-
-    await addStatusEvent(
-      application.id,
-      'process_step_updated',
-      `${PROCESS_STEP_LABELS[stepKey] || stepKey} marked ${state.replace('_', ' ')}`,
-      body.manualNote || body.waitingReason || null,
-      req.user.id,
-      false
-    );
-
+    const data = await setProcessStep(application.id, stepKey, { ...body, state }, req.user.id);
     const [withName] = await attachUserNames([data], 'updated_by', 'updated_by_name');
     res.json(withName);
   } catch (err) {
@@ -2307,5 +2313,6 @@ module.exports.loadAdminApplicationDetail = loadAdminApplicationDetail;
 module.exports.saveUploadedDocument = saveUploadedDocument;
 module.exports.setApplicationStatus = setApplicationStatus;
 module.exports.recordPayment = recordPayment;
+module.exports.setProcessStep = setProcessStep;
 module.exports.DOCUMENT_BUCKET = DOCUMENT_BUCKET;
 module.exports.ALLOWED_MIME_TYPES = ALLOWED_MIME_TYPES;

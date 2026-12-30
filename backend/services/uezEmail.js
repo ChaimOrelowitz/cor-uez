@@ -192,7 +192,10 @@ async function sendApplicationEmail(application, templateKey, options = {}) {
     if (delivered.provider === 'gmail') await recordSentMessage(delivered.id, application.id, templateKey);
     return { sent: true, provider: delivered.provider, log: saved };
   } catch (err) {
-    await supabase.from('uez_email_log').update({ status: 'failed', error: String(err.message || err) }).eq('id', log.id).catch(() => {});
+    // No .catch() here: Supabase's query builder doesn't have one, and calling
+    // it threw a TypeError that hid the real error and left the row 'pending'.
+    // Query errors come back in the result, so ignoring it is enough.
+    await supabase.from('uez_email_log').update({ status: 'failed', error: String(err.message || err) }).eq('id', log.id);
     throw err;
   }
 }

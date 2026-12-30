@@ -9,6 +9,7 @@ const davBridgeRoutes = require('./routes/davBridge');
 const uezJotformRoutes = require('./routes/uezJotform');
 const uezJotformTestRoutes = require('./routes/uezJotformTest');
 const apiV1Routes = require('./routes/apiV1');
+const pbsLoginRoutes = require('./routes/pbsLogin');
 const { syncLdcApprovals } = require('./services/ldcApprovals');
 const { syncGmail } = require('./services/gmail');
 
@@ -39,6 +40,9 @@ app.use('/carddav', uezDavRoutes);
 app.use('/dav', uezDavRoutes);
 app.options('/', uezDavRoutes);
 app.propfind('/', uezDavRoutes);
+
+// One-time PBS sign-in page, opened directly in a browser.
+app.use('/pbs-login', pbsLoginRoutes);
 
 app.use(cors({
   origin(origin, callback) {

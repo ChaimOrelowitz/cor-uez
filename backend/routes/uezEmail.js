@@ -88,6 +88,23 @@ async function addEmailActivity(applicationId, { label, message, userId, metadat
   });
 }
 
+// The Activity entry for a template email. Shared with the /api/v1 key-based
+// API (routes/apiV1.js) so a send from Muse is logged like one from the admin.
+async function logTemplateEmail(application, templateKey, result, userId) {
+  await addEmailActivity(application.id, {
+    label: result.sent ? `Email sent: ${templateKey}` : `Email not sent: ${templateKey}`,
+    message: result.sent
+      ? `Sent to ${result.log?.recipient || application.contact_email}.`
+      : (result.error || (result.skipped ? `Skipped (${result.reason}).` : 'Send failed.')),
+    userId,
+    // Lets the admin case page link straight to this send (in Gmail, or the
+    // Resend dashboard for Resend sends) instead of just noting it happened.
+    metadata: !result.sent || !result.log?.provider_message_id ? {}
+      : result.provider === 'gmail' ? { gmailMessageId: result.log.provider_message_id }
+        : { providerMessageId: result.log.provider_message_id }
+  }).catch(() => {});
+}
+
 router.get('/admin/templates', requireUezAdmin, async (_req, res) => {
   try {
     res.json(await getTemplates());
@@ -219,18 +236,7 @@ router.post('/admin/applications/:id/send/:key', requireUezAdmin, async (req, re
       overrideBody: typeof req.body?.body === 'string' ? req.body.body : undefined
     });
 
-    await addEmailActivity(application.id, {
-      label: result.sent ? `Email sent: ${req.params.key}` : `Email not sent: ${req.params.key}`,
-      message: result.sent
-        ? `Sent to ${result.log?.recipient || application.contact_email}.`
-        : (result.error || (result.skipped ? `Skipped (${result.reason}).` : 'Send failed.')),
-      userId: req.user.id,
-      // Lets the admin case page link straight to this send (in Gmail, or the
-      // Resend dashboard for Resend sends) instead of just noting it happened.
-      metadata: !result.sent || !result.log?.provider_message_id ? {}
-        : result.provider === 'gmail' ? { gmailMessageId: result.log.provider_message_id }
-          : { providerMessageId: result.log.provider_message_id }
-    }).catch(() => {});
+    await logTemplateEmail(application, req.params.key, result, req.user.id);
 
     res.json(result);
   } catch (err) {
@@ -286,3 +292,4 @@ router.post('/admin/gmail/sync', requireUezAdmin, async (_req, res) => {
 });
 
 module.exports = router;
+module.exports.logTemplateEmail = logTemplateEmail;

@@ -1,20 +1,25 @@
 // /api/v1 - key-based access for Muse: read every case, upload documents
 // into a case's slots, change a case's overall status (the admin's status
-// dropdown), and mark a payment received (the admin's "Confirm payment"),
-// which also emails the client the payment-received receipt. No other edits;
-// that receipt is the only email the API sends.
+// dropdown), set the UEZ Enrollment step's status, mark a payment received
+// (the admin's "Confirm payment"), which also emails the client the
+// payment-received receipt, send the "UEZ application submitted" email, and
+// get a one-time link that signs a browser in to PBS. No other edits; those
+// are the only two emails the API sends.
 //
 // Data comes from the same loaders the admin uses (routes/uez.js), and stages,
 // "My move / Waiting" and the dashboard counts from the same shared logic the
 // admin sidebar uses (shared/caseLogic.mjs) - so the numbers always match.
 //
 // Every response is built from an explicit list of fields: owners' SSN and
-// date of birth, MyNJ credentials and storage paths are never returned, and a
+// date of birth, the MyNJ password and security answer, and storage paths are
+// never returned (the MyNJ login ID is), and a
 // column added to the database later stays hidden until it's listed here.
 const express = require('express');
 const multer = require('multer');
 const supabase = require('../db/supabase');
 const uez = require('./uez');
+const { logTemplateEmail } = require('./uezEmail');
+const { issuePbsLoginLink, getMyNjLoginId, HOURLY_LIMIT } = require('../services/pbsLoginLinks');
 const { safeSendApplicationEmail } = require('../services/uezEmail');
 const { requireApiKey, rateLimit, accessLog, apiError } = require('../middleware/apiKeyAuth');
 
@@ -190,6 +195,11 @@ router.get('/businesses/:id', wrap(async (req, res) => {
   if (!detail) return badId(res);
 
   const application = detail.application;
+  // A login that can't be read shouldn't take the whole case down with it.
+  const myNjLoginId = await getMyNjLoginId(application.id).catch((err) => {
+    console.error('[api-v1] MyNJ login ID unavailable:', err.message);
+    return null;
+  });
   // Shape it like a list row so the summary uses the exact same logic.
   const row = {
     ...application,
@@ -201,6 +211,8 @@ router.get('/businesses/:id', wrap(async (req, res) => {
   res.json({
     ...summarize(row, logic),
     business: pick(application, BUSINESS_FIELDS),
+    // The ID only, never the password.
+    mynj_login_id: myNjLoginId,
     // No SSN or date of birth, ever.
     owners: (detail.owners || []).map((o) => ({
       id: o.id,
@@ -378,6 +390,110 @@ router.post('/businesses/:id/payment-received', wrap(async (req, res) => {
     payment: pick(payment, ['id', 'amount', 'status', 'payment_date', 'payment_method', 'reference', 'notes', 'created_at']),
     email,
   });
+}));
+
+// A one-time link that signs a browser in to PBS as this business, without
+// the password passing through the API. login_id says which account it is.
+router.post('/businesses/:id/pbs-login-link', wrap(async (req, res) => {
+  if (!UUID_RE.test(req.params.id)) return badId(res);
+  const { data: application, error } = await supabase.from('uez_applications').select('id').eq('id', req.params.id).maybeSingle();
+  if (error) throw error;
+  if (!application) return badId(res);
+
+  const result = await issuePbsLoginLink(application.id);
+  if (result.error === 'no_mynj_credentials') {
+    // Flat "error" string, unlike the rest of this API: that's the format
+    // Muse's spec asks for here.
+    return res.status(404).json({ error: 'no_mynj_credentials', message: 'This business has no MyNJ login on file.' });
+  }
+  if (result.error === 'rate_limited') {
+    return apiError(res, 429, 'rate_limited', `Limit is ${HOURLY_LIMIT} PBS login links per business per hour.`);
+  }
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(result.link);
+}));
+
+// Send the "UEZ application submitted" email - same template and activity
+// entry as the admin's button. Sent once per case, counting sends from the
+// admin too, unless force is true.
+//
+// Optional body: to (defaults to the case's contact email), force.
+const SUBMITTED_TEMPLATE = 'uez_application_submitted';
+const EMAIL_RE = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
+
+router.post('/businesses/:id/send-uez-submitted-email', wrap(async (req, res) => {
+  if (!UUID_RE.test(req.params.id)) return badId(res);
+  const body = req.body || {};
+  const force = body.force === true;
+  if (body.to != null && !EMAIL_RE.test(String(body.to).trim())) {
+    return apiError(res, 400, 'bad_recipient', 'to must be one email address.');
+  }
+
+  const { data: application, error } = await supabase.from('uez_applications').select('*').eq('id', req.params.id).maybeSingle();
+  if (error) throw error;
+  if (!application) return badId(res);
+  const to = String(body.to || application.contact_email || '').trim().toLowerCase();
+  if (!to) return apiError(res, 400, 'no_contact_email', 'This business has no contact email. Send one in "to".');
+
+  if (!force) {
+    const { data: earlier, error: logError } = await supabase.from('uez_email_log')
+      .select('sent_at')
+      .eq('application_id', application.id)
+      .eq('template_key', SUBMITTED_TEMPLATE)
+      .eq('status', 'sent')
+      .order('sent_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (logError) throw logError;
+    if (earlier) return res.json({ sent: false, reason: 'already_sent', sent_at: earlier.sent_at });
+  }
+
+  const result = await safeSendApplicationEmail(application, SUBMITTED_TEMPLATE, {
+    mode: 'manual',
+    recipient: to,
+    // Stops two simultaneous calls from both sending.
+    dedupeKey: force ? null : `${SUBMITTED_TEMPLATE}:${application.id}`,
+  });
+  if (result.reason === 'duplicate') {
+    return res.json(result.sent
+      ? { sent: false, reason: 'already_sent', sent_at: result.log?.sent_at || null }
+      : { sent: false, reason: 'send_in_progress' });
+  }
+  await logTemplateEmail(application, SUBMITTED_TEMPLATE, result, null);
+  if (!result.sent) {
+    return res.status(502).json({ sent: false, reason: result.reason || 'send_failed', error: { code: result.reason || 'send_failed', message: result.error || 'The email was not sent.' } });
+  }
+  res.json({ sent: true, to: result.log.recipient, subject: result.log.subject });
+}));
+
+// Set the UEZ Enrollment step - the same three choices as the chips on the
+// admin's UEZ Enrollment tab, with the same effects. The admin has no
+// "denied" state, so it's refused rather than recorded as something else.
+const UEZ_ENROLLMENT_STATES = { not_started: 'not_started', applied_waiting: 'in_progress', approved: 'complete' };
+
+router.post('/businesses/:id/uez-enrollment', wrap(async (req, res) => {
+  if (!UUID_RE.test(req.params.id)) return badId(res);
+  const status = String(req.body?.status || '').trim().toLowerCase();
+  if (!Object.hasOwn(UEZ_ENROLLMENT_STATES, status)) {
+    return apiError(res, 400, 'bad_status', `status must be one of: ${Object.keys(UEZ_ENROLLMENT_STATES).join(', ')}.`);
+  }
+
+  const { data: application, error } = await supabase.from('uez_applications').select('id').eq('id', req.params.id).maybeSingle();
+  if (error) throw error;
+  if (!application) return badId(res);
+
+  // The admin's chips keep the step's note, so this does too.
+  const { data: step, error: stepError } = await supabase.from('uez_process_steps')
+    .select('manual_note').eq('application_id', application.id).eq('step_key', 'uez_enrollment').maybeSingle();
+  if (stepError) throw stepError;
+  await uez.setProcessStep(application.id, 'uez_enrollment', {
+    state: UEZ_ENROLLMENT_STATES[status],
+    manualNote: step?.manual_note || null,
+  });
+
+  const [logic, rows] = await Promise.all([caseLogicPromise, uez.loadAdminApplicationRows()]);
+  const row = rows.find((r) => r.id === application.id);
+  res.json(summarize(row, logic));
 }));
 
 router.use((_req, res) => apiError(res, 404, 'not_found', 'No such endpoint.'));
