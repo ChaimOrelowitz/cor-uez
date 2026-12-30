@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import pageModule from './pbsLoginPage.js';
 
-const { PBS_LOGIN_ACTION, renderPbsLoginPage, renderPbsLoginErrorPage, pbsLoginHeaders } = pageModule;
+const { PBS_LOGIN_ACTION, PBS_LOGIN_GOTO, renderPbsLoginPage, renderPbsLoginErrorPage, pbsLoginHeaders } = pageModule;
 const html = renderPbsLoginPage({ loginId: 'DEMO1234', password: `a"b<c>&'^`, businessName: '<b>Shop & Co</b>', nonce: 'n1' });
 
 describe('PBS one-time login page', () => {
@@ -9,6 +9,7 @@ describe('PBS one-time login page', () => {
     expect(html).toContain('method="post"');
     expect(html).toContain(`action="${PBS_LOGIN_ACTION}"`);
     expect(html).toContain('name="IDToken1" value="DEMO1234"');
+    expect(html).toContain(`name="goto" value="${PBS_LOGIN_GOTO}"`);
   });
 
   it('escapes the business name and password, and shows the password only in its field', () => {

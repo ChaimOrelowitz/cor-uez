@@ -1,9 +1,11 @@
 // HTML for the one-time PBS sign-in page (routes/pbsLogin.js). Pure functions,
 // no database or network, so they can be tested on their own.
 
-// Same address and field names as the COR extension's "Open PBS"
-// (pbs_login in brc-helper-extension/background.js and content.js).
-const PBS_LOGIN_ACTION = 'https://my.nj.gov/aui/Login?goto=https://www-njlib.nj.gov/NJ_PREMIER_EBIZ/OEGController?actionToPerform=login';
+// The same request myNJ's own login form sends when it's opened from the COR
+// extension's "Open PBS" address: IDToken1, IDToken2 and goto, posted to
+// /aui/Login (checked against the live page, Dec 2026).
+const PBS_LOGIN_ACTION = 'https://my.nj.gov/aui/Login';
+const PBS_LOGIN_GOTO = 'https://www-njlib.nj.gov/NJ_PREMIER_EBIZ/OEGController?actionToPerform=login';
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -33,6 +35,7 @@ function renderPbsLoginPage({ loginId, password, businessName, nonce }) {
 <form id="login" method="post" action="${escapeHtml(PBS_LOGIN_ACTION)}" autocomplete="off">
 <input type="hidden" name="IDToken1" value="${escapeHtml(loginId)}">
 <input type="hidden" name="IDToken2" value="${escapeHtml(password)}">
+<input type="hidden" name="goto" value="${escapeHtml(PBS_LOGIN_GOTO)}">
 <button type="submit">Continue to PBS</button>
 </form>
 <script nonce="${nonce}">
@@ -60,4 +63,4 @@ function pbsLoginHeaders(nonce) {
   };
 }
 
-module.exports = { PBS_LOGIN_ACTION, renderPbsLoginPage, renderPbsLoginErrorPage, pbsLoginHeaders };
+module.exports = { PBS_LOGIN_ACTION, PBS_LOGIN_GOTO, renderPbsLoginPage, renderPbsLoginErrorPage, pbsLoginHeaders };
